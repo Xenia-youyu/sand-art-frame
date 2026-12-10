@@ -1239,9 +1239,37 @@
               const supportedBySand = cy >= H - 1 || (occ[curIdx + W] !== 0 && mask[curIdx + W] === 0);
               const openBelow = cy < H - 1 && occ[curIdx + W] === 0 && mask[curIdx + W] === 0;
               // Detect whether this grain is packed inside a dense draining column (Janssen silo friction!)
-              const packedAbove = cy > 1 && occ[curIdx - W] !== 0 && occ[curIdx - W * 2] !== 0;
-              const freeInWater = !supportedBySand && openBelow && !packedAbove;
+              const hasGrainDirectlyAbove = cy > 0 && occ[curIdx - W] !== 0;
+              const packedAbove = cy > 1 && hasGrainDirectlyAbove && occ[curIdx - W * 2] !== 0;
+              const freeInWater = !supportedBySand && openBelow && !hasGrainDirectlyAbove;
               inWaterArr[i] = freeInWater ? 1 : 0;
+
+              // LOCKSTEP PACKED-COLUMN SETTLE (Eliminates upward-floating black micro-voids!):
+              // When a grain inside a packed sand bank sees an empty cell open directly beneath it,
+              // drop 1 cell immediately on the SAME frame instead of waiting 4-5 frames for vy to ramp
+              // from 0 (which made the empty black cell visually "float upward" through bright sand!).
+              if (
+                openBelow &&
+                hasGrainDirectlyAbove &&
+                gravY > 0.5 &&
+                shakeMag < 0.4 &&
+                fluidSpeed < 0.65 &&
+                Math.abs(vxArr[i]) < 0.35 * sc
+              ) {
+                const belowCell = curIdx + W;
+                occ[curIdx] = 0;
+                occ[belowCell] = i + 1;
+                gxArr[i] = cx;
+                gyArr[i] = cy + 1;
+                pxArr[i] = cx + 0.5;
+                pyArr[i] = cy + 1.5;
+                vxArr[i] *= 0.6;
+                vyArr[i] = Math.min(0.95, vyArr[i] + 0.12);
+                inWaterArr[i] = 0;
+                this._wakeCell(cx, cy, chunkNext);
+                this._wakeCell(cx, cy + 1, chunkNext);
+                continue;
+              }
 
               // 1. Viscous water drag coupling toward local fluid velocity
               const dragCoeff = 0.12 + (0.72 - effG) * 0.24;
@@ -1496,9 +1524,15 @@
               if (blockedByGrain !== 0) {
                 const otherIdx = blockedByGrain - 1;
 
-                // 1. Active-plume density sorting (heavier grains overtake lighter fluttering grains)
+                // 1. Active-plume density sorting strictly in open water (NEVER inside packed sand beds,
+                // which would push light gold/white grains upward through resting dark layers!)
                 const layerDiff = layerArr[otherIdx] - layerArr[i];
-                if (layerDiff > 0 && settledArr[otherIdx] === 0 && vy > 0.18 * sc) {
+                if (
+                  layerDiff > 0 &&
+                  !hasGrainDirectlyAbove &&
+                  inWaterArr[otherIdx] === 1 &&
+                  vy > 0.20 * sc
+                ) {
                   const hash = (i * 19349663 ^ frame * 83492791) & 15;
                   if (hash < 10) {
                     const ox = gxArr[otherIdx];

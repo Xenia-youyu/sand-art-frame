@@ -20,8 +20,22 @@
   class SandRenderer {
     constructor(canvas, sim) {
       this.canvas = canvas;
-      this.ctx = canvas.getContext('2d', { alpha: false });
       this.sim = sim;
+
+      // Try WebGL2 optical glass & bubble refraction pipeline first; fall back cleanly to Canvas 2D
+      this.glOptics = SandArt.WebGLOptics ? new SandArt.WebGLOptics(canvas) : null;
+      this.useWebGL = Boolean(this.glOptics && this.glOptics.supported);
+
+      if (this.useWebGL) {
+        this.ctx = null;
+        // Offscreen 2D chamber scene canvas (1080×720) uploaded as texture to WebGL2 optical compositor
+        this.sceneCanvas = document.createElement('canvas');
+        this.sceneCtx = this.sceneCanvas.getContext('2d', { alpha: false });
+      } else {
+        this.ctx = canvas.getContext('2d', { alpha: false });
+        this.sceneCanvas = null;
+        this.sceneCtx = null;
+      }
 
       // Full-resolution offscreen sand buffer (1080×720 on desktop)
       this.sandCanvas = document.createElement('canvas');
@@ -157,6 +171,11 @@
       this.sandPixels32 = new Uint32Array(this.sandImageData.data.buffer);
       sim.fullRenderDirty = true;
 
+      if (this.sceneCanvas) {
+        this.sceneCanvas.width = sim.W;
+        this.sceneCanvas.height = sim.H;
+      }
+
       this.plumeW = Math.ceil(sim.W / 4);
       this.plumeH = Math.ceil(sim.H / 4);
       const pSize = this.plumeW * this.plumeH;
@@ -207,20 +226,36 @@
 
     render(dt) {
       this.time += dt;
-      this.renderToContext(this.ctx, this.canvas.width, this.canvas.height, this.sim.recipe);
-    }
+      const recipe = this.sim.recipe;
 
-    renderToContext(ctx, cw, ch, recipe) {
-      const z = this.camZoom;
-      const isZoomed = z > 1.001;
-
-      if (isZoomed) {
-        ctx.save();
-        ctx.translate(cw * 0.5, ch * 0.5);
-        ctx.scale(z, z);
-        ctx.translate(-this.camCenterX * cw, -this.camCenterY * ch);
+      if (this.useWebGL) {
+        this._syncBuffers();
+        // 1. Render crisp sand + liquid + micro-spheres into 1080×720 chamber texture (without 2D bubbles/bezel)
+        this._renderBaseSceneToContext(this.sceneCtx, this.sceneCanvas.width, this.sceneCanvas.height, recipe);
+        // 2. Run WebGL2 3D bubble Snell refraction, chromatic glass bevel & underwater caustics onto live canvas!
+        this.glOptics.render(
+          this.sceneCanvas,
+          this.sim,
+          this.camZoom,
+          this.camCenterX,
+          this.camCenterY,
+          this.lightX,
+          this.lightY,
+          this.time,
+          recipe
+        );
+        return;
       }
 
+      // Canvas 2D fallback path
+      this.renderToContext(this.ctx, this.canvas.width, this.canvas.height, recipe);
+    }
+
+    /**
+     * Render the base liquid + sand + tumbling micro-spheres + sparkles (no bubbles/bezel)
+     * in chamber UV space. Fed directly into the WebGL2 optical refraction shader!
+     */
+    _renderBaseSceneToContext(ctx, cw, ch, recipe) {
       // 1. Deep crystal-clear liquid backdrop
       const bgGrad = ctx.createLinearGradient(0, 0, cw * 0.14, ch);
       bgGrad.addColorStop(0, recipe.liquidTop);
@@ -241,7 +276,7 @@
       // 2. Subtle organic liquid caustic wisps strictly where cursor stirs water
       this._renderFluidSheen(ctx, cw, ch);
 
-      // 3. Incrementally update only dirty 24×24 chunks in the 1080×720 pixel buffer!
+      // 3. Incrementally update only dirty 24×24 chunks in the 1080×720 pixel buffer
       this._updateDirtySandChunks(recipe);
 
       // 4. Whisper-soft underwater optical scatter veil behind dense fluttering streams
@@ -261,20 +296,34 @@
       ctx.drawImage(this.sandCanvas, 0, 0, cw, ch);
       ctx.restore();
 
-      // 6. Continuous sub-pixel 3D tumbling irregular micro-spheres (stays crisp even at 4× macro zoom!)
+      // 6. Continuous sub-pixel 3D tumbling irregular micro-spheres
       this._renderFallingIrregularSpheres(ctx, cw, ch, recipe);
 
       // 7. Delicate micro-sparkle glints on fine mica flecks
       this._renderSparkleGlints(ctx, cw, ch);
+    }
 
-      // 8. Crisp glass-rimmed pearl-foam micro-bubbles (vector-sharp at any zoom!)
+    renderToContext(ctx, cw, ch, recipe) {
+      const z = this.camZoom;
+      const isZoomed = z > 1.001;
+
+      if (isZoomed) {
+        ctx.save();
+        ctx.translate(cw * 0.5, ch * 0.5);
+        ctx.scale(z, z);
+        ctx.translate(-this.camCenterX * cw, -this.camCenterY * ch);
+      }
+
+      this._renderBaseSceneToContext(ctx, cw, ch, recipe);
+
+      // 8. Crisp glass-rimmed pearl-foam micro-bubbles (2D fallback)
       this._renderBubbles(ctx, cw, ch, recipe);
 
       if (isZoomed) {
         ctx.restore();
       }
 
-      // 9. Clean anti-glare double-glass cavity shadow (anchored cleanly to physical frame edges)
+      // 9. Clean anti-glare double-glass cavity shadow
       this._renderGlassOptics(ctx, cw, ch);
     }
 
@@ -781,8 +830,16 @@
       ctx.save();
       this._roundRectPath(ctx, innerX, innerY, artW, artH, 8);
       ctx.clip();
-      ctx.translate(innerX, innerY);
-      this.renderToContext(ctx, artW, artH, recipe);
+      if (this.useWebGL) {
+        // Ensure latest WebGL2 refractive frame is freshly rendered before capturing to PNG!
+        this.render(0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(this.canvas, innerX, innerY, artW, artH);
+      } else {
+        ctx.translate(innerX, innerY);
+        this.renderToContext(ctx, artW, artH, recipe);
+      }
       ctx.restore();
 
       this._roundRectPath(ctx, innerX, innerY, artW, artH, 8);
