@@ -80,9 +80,9 @@
       this.chunkRenderDirty = new Uint8Array(this.numChunks);
       this.fullRenderDirty = true;
 
-      // Coarse Eulerian fluid grid (~72×48 for 1080×720 — silky vortices in <0.4ms)
-      const fCols = Math.max(48, Math.min(78, Math.round(this.W / 14)));
-      const fRows = Math.max(32, Math.min(52, Math.round(this.H / 14)));
+      // Denser Eulerian fluid grid (120×80 for 1080×720) for silky, fine-grained vortex curls
+      const fCols = Math.max(60, Math.min(120, Math.round(this.W / 9)));
+      const fRows = Math.max(40, Math.min(80, Math.round(this.H / 9)));
       this.fluid = new SandArt.FluidGrid(fCols, fRows);
 
       this.occ = new Int32Array(this.size);
@@ -1290,19 +1290,21 @@
                 vy *= 0.4;
               }
 
-              // 3. Rough-Surface Asymmetric Water Forces -> Natural Left-Right Fluttering in Open Water!
+              // 3. Rough-Surface Asymmetric Water Forces + Micro-Vortex Dispersion -> Silky Left-Right Fluttering!
               if (freeInWater) {
-                const ang = angleArr[i] + spinArr[i] * dt + vx * 0.035;
+                const ang = angleArr[i] + spinArr[i] * dt + vx * 0.04;
                 angleArr[i] = ang;
 
                 const vSlip = Math.max(0.16 * sc, vy - fv * 0.45 * sc);
                 const sin2A = Math.sin(ang * 2);
                 const cosA = Math.cos(ang);
 
-                const lateralLift = sin2A * vSlip * rough * 0.24;
-                vx += lateralLift;
+                // Asymmetric lateral hydrodynamic lift + subtle continuous micro-eddy drift
+                const lateralLift = sin2A * vSlip * rough * 0.28;
+                const microEddy = Math.sin(this.simTime * 3.4 + cy * 0.035 + (i & 31) * 0.2) * 0.018 * sc * rough;
+                vx += lateralLift + microEddy;
 
-                const broadsideDrag = 1 - cosA * cosA * rough * 0.045;
+                const broadsideDrag = 1 - cosA * cosA * rough * 0.05;
                 vy *= broadsideDrag;
               }
 

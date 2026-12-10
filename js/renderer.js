@@ -31,10 +31,18 @@
         // Offscreen 2D chamber scene canvas (1080×720) uploaded as texture to WebGL2 optical compositor
         this.sceneCanvas = document.createElement('canvas');
         this.sceneCtx = this.sceneCanvas.getContext('2d', { alpha: false });
+        // Zero-cap GPU instanced particle buffers (up to 160,000 airborne grains!)
+        this.maxGpuParticles = 160000;
+        this.gpuPosVel = new Float32Array(this.maxGpuParticles * 4);
+        this.gpuColAngle = new Uint8Array(this.maxGpuParticles * 4);
+        this.gpuPartCount = 0;
       } else {
         this.ctx = canvas.getContext('2d', { alpha: false });
         this.sceneCanvas = null;
         this.sceneCtx = null;
+        this.gpuPosVel = null;
+        this.gpuColAngle = null;
+        this.gpuPartCount = 0;
       }
 
       // Full-resolution offscreen sand buffer (1080×720 on desktop)
@@ -230,12 +238,15 @@
 
       if (this.useWebGL) {
         this._syncBuffers();
-        // 1. Render crisp sand + liquid + micro-spheres into 1080×720 chamber texture (without 2D bubbles/bezel)
+        // 1. Render settled dunes + liquid backdrop into 1080×720 chamber texture & pack ALL airborne particles
         this._renderBaseSceneToContext(this.sceneCtx, this.sceneCanvas.width, this.sceneCanvas.height, recipe);
-        // 2. Run WebGL2 3D bubble Snell refraction, chromatic glass bevel & underwater caustics onto live canvas!
+        // 2. Run WebGL2 3-pass pipeline: 3D bubble normals -> GPU instanced particles -> Snell refraction!
         this.glOptics.render(
           this.sceneCanvas,
           this.sim,
+          this.gpuPartCount,
+          this.gpuPosVel,
+          this.gpuColAngle,
           this.camZoom,
           this.camCenterX,
           this.camCenterY,
@@ -296,8 +307,10 @@
       ctx.drawImage(this.sandCanvas, 0, 0, cw, ch);
       ctx.restore();
 
-      // 6. Continuous sub-pixel 3D tumbling irregular micro-spheres
-      this._renderFallingIrregularSpheres(ctx, cw, ch, recipe);
+      // 6. Continuous sub-pixel 3D tumbling irregular micro-spheres (CPU fallback only; WebGL renders all on GPU!)
+      if (!this.useWebGL) {
+        this._renderFallingIrregularSpheres(ctx, cw, ch, recipe);
+      }
 
       // 7. Delicate micro-sparkle glints on fine mica flecks
       this._renderSparkleGlints(ctx, cw, ch);
@@ -376,6 +389,12 @@
       const sparkles = this.sparklePoints;
       sparkles.length = 0;
 
+      const useGpuParticles = this.useWebGL;
+      const gpuPV = this.gpuPosVel;
+      const gpuCA = this.gpuColAngle;
+      const maxGpu = this.maxGpuParticles || 0;
+      let gpuCount = 0;
+
       const fallBuf = this.fallingSpheres;
       const maxFallSpheres = fallBuf.length >> 2;
       let fallCount = 0;
@@ -384,6 +403,8 @@
       const layerArr = sim.layer;
       const angleArr = sim.grainAngle;
       const variants = this.grainAtlasVariants;
+      const invW = 1 / W;
+      const invH = 1 / H;
 
       const maxX = W - 1;
       const maxY = H - 1;
@@ -427,20 +448,40 @@
               const i = id - 1;
 
               if (inWaterArr[i] === 1) {
-                // Collect for continuous sub-pixel 3D irregular micro-sphere rendering!
-                // (Only fall back to pixel buffer if >5,500 grains are simultaneously airborne during huge shake)
-                if (fallCount < maxFallSpheres) {
+                if (useGpuParticles) {
+                  // Clear integer pixel in base scene and push continuous sub-pixel particle to GPU!
                   pixels[idx] = 0;
-                  const fOff = fallCount << 2;
-                  fallBuf[fOff] = pxArr[i];
-                  fallBuf[fOff + 1] = pyArr[i];
-                  fallBuf[fOff + 2] = layerArr[i];
-                  // Live tumbling irregular shape variant driven by grainAngle!
-                  const angIdx = (((angleArr[i] * 1.273) | 0) + i) & (variants - 1);
-                  fallBuf[fOff + 3] = angIdx;
-                  fallCount++;
+                  if (gpuCount < maxGpu) {
+                    const gOff = gpuCount << 2;
+                    gpuPV[gOff] = pxArr[i] * invW;
+                    gpuPV[gOff + 1] = pyArr[i] * invH;
+                    gpuPV[gOff + 2] = vxArr[i] * invW;
+                    gpuPV[gOff + 3] = vyArr[i] * invH;
+
+                    const lIdx = layerArr[i];
+                    const mix = lIdx === 2 ? 0.30 : lIdx === 3 ? 0.22 : 0.24;
+                    gpuCA[gOff] = clampByte(rRaw[i] + (mtR - rRaw[i]) * mix);
+                    gpuCA[gOff + 1] = clampByte(gRaw[i] + (mtG - gRaw[i]) * mix);
+                    gpuCA[gOff + 2] = clampByte(bRaw[i] + (mtB - bRaw[i]) * mix);
+                    // Normalize angle [0..2pi] into [0..255]
+                    const aNorm = ((angleArr[i] % 6.2831853) + 6.2831853) % 6.2831853;
+                    gpuCA[gOff + 3] = ((aNorm / 6.2831853) * 255) | 0;
+                    gpuCount++;
+                  }
                 } else {
-                  pixels[idx] = colMist32[i];
+                  // Canvas 2D fallback path
+                  if (fallCount < maxFallSpheres) {
+                    pixels[idx] = 0;
+                    const fOff = fallCount << 2;
+                    fallBuf[fOff] = pxArr[i];
+                    fallBuf[fOff + 1] = pyArr[i];
+                    fallBuf[fOff + 2] = layerArr[i];
+                    const angIdx = (((angleArr[i] * 1.273) | 0) + i) & (variants - 1);
+                    fallBuf[fOff + 3] = angIdx;
+                    fallCount++;
+                  } else {
+                    pixels[idx] = colMist32[i];
+                  }
                 }
 
                 // Whisper-soft optical scatter accumulation for dense falling streams
@@ -495,6 +536,7 @@
       }
 
       this.fallingSphereCount = fallCount;
+      this.gpuPartCount = gpuCount;
       sim.fullRenderDirty = false;
       if (anyChunkChanged) {
         this.sandCtx.putImageData(this.sandImageData, 0, 0);
