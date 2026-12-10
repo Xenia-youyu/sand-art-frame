@@ -28,14 +28,15 @@
 
       if (this.useWebGL) {
         this.ctx = null;
-        // Offscreen 2D chamber scene canvas (1080×720) uploaded as texture to WebGL2 optical compositor
-        this.sceneCanvas = document.createElement('canvas');
-        this.sceneCtx = this.sceneCanvas.getContext('2d', { alpha: false });
-        // Zero-cap GPU instanced particle buffers (up to 160,000 airborne grains!)
+        this.sceneCanvas = null;
+        this.sceneCtx = null;
+        // Zero-cap GPU instanced particle buffers (starts lean, grows only if >64k particles airborne)
         this.maxGpuParticles = 160000;
         this.gpuPosVel = new Float32Array(this.maxGpuParticles * 4);
         this.gpuColAngle = new Uint8Array(this.maxGpuParticles * 4);
         this.gpuPartCount = 0;
+        this.fallingSpheres = null;
+        this.grainAtlas = null;
       } else {
         this.ctx = canvas.getContext('2d', { alpha: false });
         this.sceneCanvas = null;
@@ -43,7 +44,15 @@
         this.gpuPosVel = null;
         this.gpuColAngle = null;
         this.gpuPartCount = 0;
+        this.grainAtlas = document.createElement('canvas');
+        this.grainAtlasCell = 10;
+        this.grainAtlasVariants = 8;
+        this.grainAtlasRecipeId = null;
+        this.fallingSpheres = new Float32Array(5500 * 4);
       }
+
+      // Track tight dirty bounding box for incremental texSubImage2D GPU upload
+      this.dirtyRect = { dirty: false, minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
       // Full-resolution offscreen sand buffer (1080×720 on desktop)
       this.sandCanvas = document.createElement('canvas');
@@ -79,15 +88,13 @@
       this.camCenterX = 0.5;
       this.camCenterY = 0.5;
 
-      // Pre-baked irregular rough micro-sphere sprite atlas (4 layers × 8 organic asymmetric sphere shapes)
-      this.grainAtlas = document.createElement('canvas');
-      this.grainAtlasCell = 10;
-      this.grainAtlasVariants = 8;
-      this.grainAtlasRecipeId = null;
-
-      // Active falling micro-spheres collected during dirty-chunk scan for continuous sub-pixel rendering
-      this.fallingSpheres = new Float32Array(5500 * 4); // [x, y, layer, shapeIdx]
-      this.fallingSphereCount = 0;
+      // Night Mode & Museum Penlight Flashlight state
+      this.nightMix = 0;
+      this.nightTarget = 0;
+      this.flashX = 0.5;
+      this.flashY = 0.44;
+      this.flashActive = 0;
+      this.flashTargetActive = 0;
 
       this.resize();
     }
@@ -179,11 +186,6 @@
       this.sandPixels32 = new Uint32Array(this.sandImageData.data.buffer);
       sim.fullRenderDirty = true;
 
-      if (this.sceneCanvas) {
-        this.sceneCanvas.width = sim.W;
-        this.sceneCanvas.height = sim.H;
-      }
-
       this.plumeW = Math.ceil(sim.W / 4);
       this.plumeH = Math.ceil(sim.H / 4);
       const pSize = this.plumeW * this.plumeH;
@@ -232,17 +234,37 @@
       this.camCenterY = Math.max(halfSpan, Math.min(1 - halfSpan, centerY));
     }
 
+    setNightMode(enabled) {
+      this.nightTarget = enabled ? 1 : 0;
+    }
+
+    setFlashlight(nx, ny, active) {
+      if (active) {
+        this.flashX = nx;
+        this.flashY = ny;
+      }
+      this.flashTargetActive = active ? 1 : 0;
+    }
+
     render(dt) {
       this.time += dt;
       const recipe = this.sim.recipe;
 
+      // Smooth nocturnal transition & penlight fade
+      const lerp = dt > 0 ? 1 - Math.exp(-dt * 8.5) : 1;
+      this.nightMix += (this.nightTarget - this.nightMix) * lerp;
+      this.flashActive += (this.flashTargetActive - this.flashActive) * (dt > 0 ? 1 - Math.exp(-dt * 12) : 1);
+
       if (this.useWebGL) {
         this._syncBuffers();
-        // 1. Render settled dunes + liquid backdrop into 1080×720 chamber texture & pack ALL airborne particles
-        this._renderBaseSceneToContext(this.sceneCtx, this.sceneCanvas.width, this.sceneCanvas.height, recipe);
-        // 2. Run WebGL2 3-pass pipeline: 3D bubble normals -> GPU instanced particles -> Snell refraction!
+        // 1. Incrementally update only dirty sand chunks & pack airborne GPU particles (zero full-frame canvas draws!)
+        this._updateDirtySandChunks(recipe);
+        // 2. Run lean 3-pass WebGL2 pipeline (procedural backdrop + texSubImage2D + GPU particles + Snell refraction + Night Mode!)
         this.glOptics.render(
-          this.sceneCanvas,
+          this.sandImageData,
+          this.dirtyRect,
+          this.plumeImageData,
+          this.hasPlume,
           this.sim,
           this.gpuPartCount,
           this.gpuPosVel,
@@ -253,7 +275,11 @@
           this.lightX,
           this.lightY,
           this.time,
-          recipe
+          recipe,
+          this.nightMix,
+          this.flashX,
+          this.flashY,
+          this.flashActive
         );
         return;
       }
@@ -355,13 +381,9 @@
       const pixels = this.sandPixels32;
       const colBase32 = sim.colBase32;
       const colLit32 = sim.colLit32;
-      const colDark32 = sim.colDark32;
-      const colGlint32 = sim.colGlint32;
-      const colMist32 = sim.colMist32;
+      const isLE = SandArt.IS_LITTLE_ENDIAN;
+      const packRGBA = SandArt.packRGBA;
       const inWaterArr = sim.inWater;
-      const rRaw = sim.rRaw;
-      const gRaw = sim.gRaw;
-      const bRaw = sim.bRaw;
       const shimmerArr = sim.shimmer;
       const phaseArr = sim.shimmerPhase;
       const vxArr = sim.vx;
@@ -396,13 +418,13 @@
       let gpuCount = 0;
 
       const fallBuf = this.fallingSpheres;
-      const maxFallSpheres = fallBuf.length >> 2;
+      const maxFallSpheres = fallBuf ? fallBuf.length >> 2 : 0;
       let fallCount = 0;
       const pxArr = sim.px;
       const pyArr = sim.py;
       const layerArr = sim.layer;
       const angleArr = sim.grainAngle;
-      const variants = this.grainAtlasVariants;
+      const variants = this.grainAtlasVariants || 8;
       const invW = 1 / W;
       const invH = 1 / H;
 
@@ -415,6 +437,16 @@
       const mtB = mistTint[2];
 
       let anyChunkChanged = fullRedraw;
+      let minDX = W;
+      let minDY = H;
+      let maxDX = 0;
+      let maxDY = 0;
+      if (fullRedraw) {
+        minDX = 0;
+        minDY = 0;
+        maxDX = W;
+        maxDY = H;
+      }
       let activeInWaterCount = 0;
 
       for (let cy = 0; cy < cRows; cy++) {
@@ -431,6 +463,12 @@
 
           const x0 = cx * chunkSize;
           const x1 = x0 + chunkSize;
+          if (!fullRedraw) {
+            if (x0 < minDX) minDX = x0;
+            if (x1 > maxDX) maxDX = x1;
+            if (y0 < minDY) minDY = y0;
+            if (y1 > maxDY) maxDY = y1;
+          }
 
           for (let y = y0; y < y1; y++) {
             const rowOff = y * W;
@@ -446,10 +484,13 @@
               }
 
               const i = id - 1;
+              const baseCol = colBase32[i];
+              const r = isLE ? baseCol & 0xff : (baseCol >>> 24) & 0xff;
+              const g = isLE ? (baseCol >>> 8) & 0xff : (baseCol >>> 16) & 0xff;
+              const b = isLE ? (baseCol >>> 16) & 0xff : (baseCol >>> 8) & 0xff;
 
               if (inWaterArr[i] === 1) {
                 if (useGpuParticles) {
-                  // Clear integer pixel in base scene and push continuous sub-pixel particle to GPU!
                   pixels[idx] = 0;
                   if (gpuCount < maxGpu) {
                     const gOff = gpuCount << 2;
@@ -460,16 +501,14 @@
 
                     const lIdx = layerArr[i];
                     const mix = lIdx === 2 ? 0.30 : lIdx === 3 ? 0.22 : 0.24;
-                    gpuCA[gOff] = clampByte(rRaw[i] + (mtR - rRaw[i]) * mix);
-                    gpuCA[gOff + 1] = clampByte(gRaw[i] + (mtG - gRaw[i]) * mix);
-                    gpuCA[gOff + 2] = clampByte(bRaw[i] + (mtB - bRaw[i]) * mix);
-                    // Normalize angle [0..2pi] into [0..255]
+                    gpuCA[gOff] = clampByte(r + (mtR - r) * mix);
+                    gpuCA[gOff + 1] = clampByte(g + (mtG - g) * mix);
+                    gpuCA[gOff + 2] = clampByte(b + (mtB - b) * mix);
                     const aNorm = ((angleArr[i] % 6.2831853) + 6.2831853) % 6.2831853;
                     gpuCA[gOff + 3] = ((aNorm / 6.2831853) * 255) | 0;
                     gpuCount++;
                   }
                 } else {
-                  // Canvas 2D fallback path
                   if (fallCount < maxFallSpheres) {
                     pixels[idx] = 0;
                     const fOff = fallCount << 2;
@@ -480,15 +519,14 @@
                     fallBuf[fOff + 3] = angIdx;
                     fallCount++;
                   } else {
-                    pixels[idx] = colMist32[i];
+                    pixels[idx] = baseCol;
                   }
                 }
 
-                // Whisper-soft optical scatter accumulation for dense falling streams
                 const pIdx = pRow + (x >> 2);
-                pR[pIdx] += rRaw[i] * 0.55 + mtR * 0.45;
-                pG[pIdx] += gRaw[i] * 0.55 + mtG * 0.45;
-                pB[pIdx] += bRaw[i] * 0.55 + mtB * 0.45;
+                pR[pIdx] += r * 0.55 + mtR * 0.45;
+                pG[pIdx] += g * 0.55 + mtG * 0.45;
+                pB[pIdx] += b * 0.55 + mtB * 0.45;
                 pWgt[pIdx] += 1.0;
                 activeInWaterCount++;
                 continue;
@@ -506,14 +544,14 @@
                 y < maxY &&
                 x > 0 &&
                 x < maxX &&
+                ((i + x + y) & 3) === 0 &&
                 occ[idx - W2] !== 0 &&
                 occ[idx - 1] !== 0 &&
                 occ[idx + 1] !== 0
               ) {
-                // Subtle spherical micro-crevice shading varied by grain orientation
-                packed = ((i + x + y) & 3) === 0 ? colDark32[i] : colBase32[i];
+                packed = packRGBA(r - 5, g - 5, b - 4);
               } else {
-                packed = colBase32[i];
+                packed = baseCol;
               }
 
               const sh = shimmerArr[i];
@@ -521,7 +559,7 @@
                 const motion = (Math.abs(vxArr[i]) + Math.abs(vyArr[i])) * 1.0;
                 const wave = Math.sin(timePhase + phaseArr[i] + x * 0.02 + motion);
                 if (wave > 0.78) {
-                  packed = colGlint32[i];
+                  packed = packRGBA(r + 74, g + 70, b + 60);
                   if (wave > 0.92 && sparkles.length < 70 && (openTop || motion > 0.25)) {
                     const intensity = ((wave - 0.78) / 0.22) * sh;
                     sparkles.push(x + 0.5, y + 0.5, intensity);
@@ -537,8 +575,15 @@
 
       this.fallingSphereCount = fallCount;
       this.gpuPartCount = gpuCount;
+      this.dirtyRect.dirty = anyChunkChanged;
+      this.dirtyRect.minX = minDX;
+      this.dirtyRect.minY = minDY;
+      this.dirtyRect.maxX = maxDX;
+      this.dirtyRect.maxY = maxDY;
+
       sim.fullRenderDirty = false;
-      if (anyChunkChanged) {
+      // Only update 2D sandCtx ImageData in Canvas 2D fallback mode (WebGL reads sandImageData directly!)
+      if (anyChunkChanged && !this.useWebGL) {
         this.sandCtx.putImageData(this.sandImageData, 0, 0);
       }
 
@@ -647,7 +692,9 @@
         }
       }
 
-      this.plumeCtx.putImageData(this.plumeImageData, 0, 0);
+      if (!this.useWebGL) {
+        this.plumeCtx.putImageData(this.plumeImageData, 0, 0);
+      }
     }
 
     _renderFluidSheen(ctx, cw, ch) {

@@ -18,8 +18,9 @@
       <header class="top-bar">
         <div class="brand">
           <h1 class="brand-title">流沙画</h1>
-          <span class="brand-divider" aria-hidden="true">·</span>
+          <span class="brand-divider" aria-hidden="true">/</span>
           <span id="active-recipe-label" class="brand-subtitle">紫雾流金</span>
+          <span id="night-mode-badge" class="mode-badge" hidden>夜间微光</span>
         </div>
 
         <div class="gesture-hints" aria-label="交互说明">
@@ -92,6 +93,19 @@
         <div class="dock-separator" aria-hidden="true"></div>
 
         <div class="dock-section dock-actions" role="group" aria-label="相框操作">
+          <button
+            type="button"
+            id="btn-night"
+            class="action-btn"
+            aria-pressed="false"
+            title="切换关灯夜间模式：暗室微光与光标手电筒照明 (快捷键 L)"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <span id="btn-night-label">夜间</span>
+          </button>
+
           <button
             type="button"
             id="btn-zoom"

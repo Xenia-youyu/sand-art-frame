@@ -36,6 +36,7 @@
       bubbleTint: 'rgba(240, 232, 250, 0.14)',
       bubbleRim: 'rgba(255, 250, 255, 0.72)',
       mistTint: [248, 243, 252],
+      nightGlow: [214, 186, 242],
       layers: [
         // 0: Heaviest velvety plum-violet base sand
         { color: hexToRgb('#503661'), variance: 5, density: 1.55, weight: 0.28, shimmer: 0.0 },
@@ -64,6 +65,7 @@
       bubbleTint: 'rgba(218, 238, 255, 0.14)',
       bubbleRim: 'rgba(235, 248, 255, 0.72)',
       mistTint: [236, 246, 255],
+      nightGlow: [122, 198, 255],
       layers: [
         { color: hexToRgb('#132d57'), variance: 5, density: 1.55, weight: 0.29, shimmer: 0.0 },
         { color: hexToRgb('#347bc7'), variance: 6, density: 1.15, weight: 0.34, shimmer: 0.06 },
@@ -88,6 +90,7 @@
       bubbleTint: 'rgba(255, 238, 222, 0.14)',
       bubbleRim: 'rgba(255, 244, 232, 0.70)',
       mistTint: [255, 244, 234],
+      nightGlow: [245, 174, 118],
       layers: [
         { color: hexToRgb('#4e271b'), variance: 5, density: 1.55, weight: 0.28, shimmer: 0.0 },
         { color: hexToRgb('#c95c34'), variance: 6, density: 1.15, weight: 0.34, shimmer: 0.05 },
@@ -112,6 +115,7 @@
       bubbleTint: 'rgba(225, 250, 240, 0.14)',
       bubbleRim: 'rgba(235, 255, 248, 0.70)',
       mistTint: [238, 252, 245],
+      nightGlow: [126, 228, 194],
       layers: [
         { color: hexToRgb('#14332b'), variance: 5, density: 1.55, weight: 0.29, shimmer: 0.0 },
         { color: hexToRgb('#368f75'), variance: 6, density: 1.15, weight: 0.34, shimmer: 0.06 },
@@ -136,6 +140,7 @@
       bubbleTint: 'rgba(215, 252, 250, 0.14)',
       bubbleRim: 'rgba(232, 255, 255, 0.72)',
       mistTint: [234, 252, 255],
+      nightGlow: [110, 240, 226],
       layers: [
         { color: hexToRgb('#181b2b'), variance: 4, density: 1.58, weight: 0.29, shimmer: 0.03 },
         { color: hexToRgb('#4d3c90'), variance: 6, density: 1.15, weight: 0.32, shimmer: 0.10 },

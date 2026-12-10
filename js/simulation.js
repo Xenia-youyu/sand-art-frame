@@ -113,15 +113,9 @@
       this.stepStamp = new Uint32Array(N);
       this.inWater = new Uint8Array(N);
 
-      // Pre-packed 32-bit velvety mineral lighting tables
+      // Pre-packed 32-bit velvety mineral lighting tables (lean 2-array layout saves ~5.9 MB RAM)
       this.colBase32 = new Uint32Array(N);
       this.colLit32 = new Uint32Array(N);
-      this.colDark32 = new Uint32Array(N);
-      this.colGlint32 = new Uint32Array(N);
-      this.colMist32 = new Uint32Array(N);
-      this.rRaw = new Uint8Array(N);
-      this.gRaw = new Uint8Array(N);
-      this.bRaw = new Uint8Array(N);
     }
 
     _wakeCell(x, y, targetChunks) {
@@ -552,23 +546,9 @@
       this.stepStamp[i] = 0;
       this.inWater[i] = 0;
 
-      this.rRaw[i] = r;
-      this.gRaw[i] = g;
-      this.bRaw[i] = b;
-
+      // Pre-compute packed 32-bit base & top-lit colors; derive dark/glint/mist on the fly to save ~5.9 MB RAM
       this.colBase32[i] = packRGBA(r, g, b);
       this.colLit32[i] = packRGBA(r + 14, g + 14, b + 13);
-      this.colDark32[i] = packRGBA(r - 5, g - 5, b - 4);
-      this.colGlint32[i] = packRGBA(r + 74, g + 70, b + 60);
-
-      // Subtle luminous scatter when suspended in liquid (keeps fine grain color authentic & crisp)
-      const mt = this.recipe.mistTint || [246, 244, 250];
-      const mix = layerIdx === 2 ? 0.32 : layerIdx === 3 ? 0.24 : 0.26;
-      this.colMist32[i] = packRGBA(
-        r + (mt[0] - r) * mix,
-        g + (mt[1] - g) * mix,
-        b + (mt[2] - b) * mix
-      );
 
       this.occ[idx] = i + 1;
       this.count = i + 1;
@@ -1716,5 +1696,7 @@
     }
   }
 
+  SandArt.IS_LITTLE_ENDIAN = IS_LITTLE_ENDIAN;
+  SandArt.packRGBA = packRGBA;
   SandArt.SandSimulation = SandSimulation;
 })(window);

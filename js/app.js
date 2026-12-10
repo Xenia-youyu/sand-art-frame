@@ -33,6 +33,9 @@
     const hintStirEl = document.getElementById('hint-stir');
     const hintShakeEl = document.getElementById('hint-shake');
     const hintZoomEl = document.getElementById('hint-zoom');
+    const btnNight = document.getElementById('btn-night');
+    const btnNightLabel = document.getElementById('btn-night-label');
+    const nightModeBadge = document.getElementById('night-mode-badge');
     const btnZoom = document.getElementById('btn-zoom');
     const btnZoomLabel = document.getElementById('btn-zoom-label');
     const zoomHudEl = document.getElementById('zoom-hud');
@@ -241,6 +244,18 @@
       });
     }
 
+    // Night mode toggle (dim studio + bioluminescent sand glow + cursor penlight)
+    let isNightMode = false;
+    function toggleNightMode(forceVal) {
+      isNightMode = typeof forceVal === 'boolean' ? forceVal : !isNightMode;
+      document.body.classList.toggle('is-night', isNightMode);
+      btnNight.setAttribute('aria-pressed', String(isNightMode));
+      btnNightLabel.textContent = isNightMode ? '开灯' : '夜间';
+      nightModeBadge.hidden = !isNightMode;
+      renderer.setNightMode(isNightMode);
+    }
+    btnNight.addEventListener('click', () => toggleNightMode());
+
     buildRecipeButtons();
     applyThemeTokens(activeRecipe);
 
@@ -283,8 +298,9 @@
       stir.lastNy = ny;
       stir.hasLast = true;
 
-      // Subtle dynamic light reflection shift following pointer
+      // Subtle dynamic light reflection shift & Night Mode penlight target
       renderer.setLightShift((screenNx - 0.5) * 2, (screenNy - 0.5) * 2);
+      renderer.setFlashlight(nx, ny, true);
       updateStirCursor(clientX, clientY, true);
     }
 
@@ -338,6 +354,7 @@
       stir.inside = false;
       stir.hasLast = false;
       stirCursorEl.classList.remove('is-visible');
+      renderer.setFlashlight(0.5, 0.44, false);
       if (!phys.isGrabbed) {
         renderer.setLightShift(0, 0);
       }
@@ -555,6 +572,9 @@
       if (key === 'f') {
         e.preventDefault();
         triggerFlip();
+      } else if (key === 'l') {
+        e.preventDefault();
+        toggleNightMode();
       } else if (key === 's') {
         e.preventDefault();
         triggerSnapshot();
